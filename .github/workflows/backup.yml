@@ -1,0 +1,122 @@
+
+name: Manual Repository Backup
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: manual-repository-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Backup ai-gateway
+        shell: bash
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          BACKUP_TOKEN: ${{ secrets.BACKUP_TOKEN }}
+          SOURCE_REPO: yrx0301-cmd/ai-gateway
+          BACKUP_REPO: Ryu23402/ai-gateway-backup
+
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          export GIT_TERMINAL_PROMPT=0
+
+          SOURCE_URL="https://github.com/${SOURCE_REPO}.git"
+          BACKUP_URL="https://github.com/${BACKUP_REPO}.git"
+
+          : "${SOURCE_TOKEN:?Missing SOURCE_TOKEN}"
+          : "${BACKUP_TOKEN:?Missing BACKUP_TOKEN}"
+
+          # Configure temporary authentication
+          export GIT_ASKPASS="$RUNNER_TEMP/git-askpass.sh"
+
+          cat > "$GIT_ASKPASS" <<'EOF'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' "x-access-token" ;;
+            *Password*) printf '%s\n' "$GIT_AUTH_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          EOF
+
+          chmod 700 "$GIT_ASKPASS"
+
+          # Create an isolated Git repository
+          WORK_DIR="$(mktemp -d)"
+          cd "$WORK_DIR"
+
+          git init --bare --object-format=sha1
+
+          # Read source branches and tags
+          echo "Reading source repository..."
+
+          GIT_AUTH_TOKEN="$SOURCE_TOKEN" \
+            git -c credential.helper= fetch --no-tags \
+            "$SOURCE_URL" \
+            'refs/heads/*:refs/heads/*' \
+            'refs/tags/*:refs/tags/*'
+
+          # Record source references
+          git for-each-ref \
+            --format='%(objectname)%09%(refname)' \
+            refs/heads refs/tags \
+            | sort > source-refs.txt
+
+          if [ ! -s source-refs.txt ]; then
+            echo "ERROR: Source repository is empty."
+            exit 1
+          fi
+
+          cat source-refs.txt
+
+          # Prepare non-destructive push
+          mapfile -t refs < <(
+            git for-each-ref \
+              --format='%(refname):%(refname)' \
+              refs/heads refs/tags
+          )
+
+          # Backup branches and tags
+          echo "Pushing to backup repository..."
+
+          GIT_AUTH_TOKEN="$BACKUP_TOKEN" \
+            git -c credential.helper= push --atomic \
+            "$BACKUP_URL" "${refs[@]}"
+
+          # Verify backup references
+          echo "Verifying backup..."
+
+          GIT_AUTH_TOKEN="$BACKUP_TOKEN" \
+            git -c credential.helper= ls-remote --refs \
+            "$BACKUP_URL" \
+            'refs/heads/*' 'refs/tags/*' \
+            | sort > backup-refs.txt
+
+          comm -23 source-refs.txt backup-refs.txt \
+            > missing-refs.txt
+
+          if [ -s missing-refs.txt ]; then
+            echo "ERROR: Backup verification failed."
+            cat missing-refs.txt
+            exit 1
+          fi
+
+          echo "BACKUP SUCCESSFUL"
+          echo "Verified references:"
+          cat source-refs.txt
+
+          {
+            echo "## Repository Backup: SUCCESS"
+            echo "- Source: $SOURCE_REPO"
+            echo "- Destination: $BACKUP_REPO"
+            echo "- Verified refs: $(wc -l < source-refs.txt)"
+            echo "- UTC: $(date -u +%FT%TZ)"
+          } >> "$GITHUB_STEP_SUMMARY"
