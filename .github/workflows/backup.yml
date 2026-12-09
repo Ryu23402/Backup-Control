@@ -3,6 +3,19 @@ name: Manual Repository Backup
 
 on:
   workflow_dispatch:
+    inputs:
+      repository:
+        description: "Select repository to backup"
+        required: true
+        type: choice
+        default: a1-workflow
+        options:
+          - ai-gateway
+          - a1-workflow
+          - StructuralAnalysisTool
+          - RevitAutoBuild
+          - StructuralConnectionDesign
+          - ALL
 
 permissions: {}
 
@@ -12,17 +25,24 @@ concurrency:
 
 jobs:
   backup:
+    name: Backup ${{ matrix.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        repository: ${{ fromJSON(inputs.repository == 'ALL' && '["ai-gateway","a1-workflow","StructuralAnalysisTool","RevitAutoBuild","StructuralConnectionDesign"]' || format('["{0}"]', inputs.repository)) }}
+
     steps:
-      - name: Backup ai-gateway
+      - name: Backup repository
         shell: bash
         env:
           SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
           BACKUP_TOKEN: ${{ secrets.BACKUP_TOKEN }}
-          SOURCE_REPO: yrx0301-cmd/ai-gateway
-          BACKUP_REPO: Ryu23402/ai-gateway-backup
+          SOURCE_REPO: yrx0301-cmd/${{ matrix.repository }}
+          BACKUP_REPO: Ryu23402/${{ matrix.repository }}-backup
 
         run: |
           set -euo pipefail
